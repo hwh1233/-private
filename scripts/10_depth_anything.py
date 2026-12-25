@@ -20,6 +20,13 @@ Depth Anything V2 能给出全像素连续深度,但输出是"相对视差"(差�
 
   消融:--no_consistency 关闭阶段2投票,退回朴素融合,用于论文对比一致性过滤的作用。
 
+  实测发现(纹理依赖,论文可引):最优 --local_grid 取决于场景纹理丰度——
+    城堡(富纹理,锚点 everywhere):local_grid=1(全局)+一致性最佳,ICP 0.84、膨胀1.23x;
+      此时分块局部拟合反因少锚点块不稳定+插值接缝而变差(ICP 0.73)。
+    杯子(弱纹理,锚点稀少):local_grid=4(局部场)最佳,把中位误差 1077→336mm、ICP 0.47→0.58;
+      全局仿射被远处锚点主导,外推到光滑杯身会发胀。
+  经验法则:纹理丰富用全局(local_grid 1),弱纹理/大深度跨度用局部(local_grid 3~4)。
+
 用法:
     python scripts/10_depth_anything.py --workspace workspace/ablation_mug/A_gate --mesh
     python scripts/10_depth_anything.py --workspace ... --no_consistency   # 消融对照
@@ -312,6 +319,7 @@ def main():
     rep = os.path.join(ws, "dense", "da_report.txt")
     with open(rep, "w", encoding="utf-8") as f:
         f.write(f"DA2 混合重建报告\n视图数 {N}\n一致性 {'关' if args.no_consistency else '开'}\n"
+                f"局部仿射场 local_grid={args.local_grid}\n"
                 f"候选点 {n_raw}\n保留点 {n_keep} ({rate:.1f}%)\n融合点 {len(pts)}\n"
                 f"体素 {vox*1000:.2f}mm\n主体对角 {diag:.2f}\n")
     print("报告:", rep)
