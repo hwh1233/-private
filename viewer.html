@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>重建结果通用查看器 — 点云 / 网格 / 顶点着色</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d232b;
+               font-family: "Microsoft YaHei", sans-serif; }
+  #app { width: 100%; height: 100%; }
+  #bar {
+    position: fixed; top: 12px; left: 12px; z-index: 10; display: flex; gap: 8px;
+    align-items: center; flex-wrap: wrap; max-width: 92vw;
+    background: rgba(20, 26, 34, .85); padding: 10px 12px; border-radius: 10px;
+    color: #dde5ee; font-size: 13px;
+  }
+  select, input { background: #2a3444; color: #e8eef6; border: 1px solid #4a5668;
+                  border-radius: 6px; padding: 5px 8px; font-size: 13px; }
+  input { width: 300px; }
+  #bar button { cursor: pointer; border: 1px solid #4a5668; background: #2a3444;
+                color: #e8eef6; padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+  #bar button.on { background: #3b82f6; border-color: #3b82f6; }
+  #tip { position: fixed; bottom: 12px; left: 12px; z-index: 10; color: #8fa0b5;
+         font-size: 12px; background: rgba(20,26,34,.6); padding: 6px 10px; border-radius: 8px; }
+  #status { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%);
+            color: #cfd9e4; font-size: 15px; z-index: 9; white-space: pre;
+            text-align: center; background: rgba(20,26,34,.7); padding: 12px 18px;
+            border-radius: 10px; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="bar">
+  <span>结果文件：</span>
+  <select id="pick"></select>
+  <button id="btnLoad">加载</button>
+  <button id="btnFlip">上下翻转</button>
+  <button id="btnSpin" class="on">自动旋转</button>
+  <span id="info"></span>
+</div>
+<div id="tip">左键拖动＝旋转 · 滚轮＝缩放 · 右键拖动＝平移 · URL 可带 ?file=相对路径</div>
+<div id="status">选择文件后自动加载…</div>
+
+<!-- three.js 本地文件复用 castle_viewer 目录(离线可用) -->
+<script type="importmap">
+{ "imports": {
+    "three": "./outputs/castle_viewer/three.module.js",
+    "three/addons/": "./outputs/castle_viewer/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+
+// ---------- 预设列表:项目内已存在的产物(不存在的路径加载时会报"文件缺失") ----------
+const PRESETS = [
+  ['城堡 · 纹理贴图 OBJ',                  'outputs/castle_viewer/castle.obj'],
+  ['杯子 · 纹理贴图 OBJ(消融A无门控组)',   'outputs/mug_viewer/mug.obj'],
+  ['城堡 · 稠密点云 fused.ply',            'workspace/sceaux_castle/dense/fused.ply'],
+  ['城堡 · 简化网格(顶点色)',              'workspace/sceaux_castle/dense/meshed-simplified.ply'],
+  ['城堡 · 清理+转正+着色(创新点二/三成品)', 'workspace/sceaux_castle/ablation_colored.ply'],
+  ['消融A · 无门控 网格',                  'workspace/ablation/A_nogate/dense/meshed-simplified.ply'],
+  ['消融A · 门控后 网格',                  'workspace/ablation/A_gate/dense/meshed-simplified.ply'],
+  ['消融B · focal 0.75 网格',              'workspace/ablation/B_focal_factor075/dense/meshed-simplified.ply'],
+  ['消融B · 默认焦距 网格',                'workspace/ablation/B_默认12最长边/dense/meshed-simplified.ply'],
+  ['杯子 · 无门控 点云(实验进行中)',       'workspace/ablation_mug/A_nogate/dense/fused.ply'],
+  ['杯子 · 无门控 网格(实验进行中)',       'workspace/ablation_mug/A_nogate/dense/meshed-simplified.ply'],
+];
+const pick = document.getElementById('pick');
+for (const [name, path] of PRESETS) {
+  const o = document.createElement('option');
+  o.value = path; o.textContent = name; pick.appendChild(o);
+}
+
+// ---------- 渲染器 / 场景 / 相机 ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.getElementById('app').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1d232b);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2.2));
+const dir = new THREE.DirectionalLight(0xffffff, 1.6); dir.position.set(1, 2, 1.5);
+scene.add(dir);
+
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.01, 5000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+let group = null, spin = true;
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- 加载与呈现 ----------
+const status = document.getElementById('status');
+const info = document.getElementById('info');
+function frame(obj) {                       // 统一取景:包围球定相机,并汇总顶点/面统计
+  if (group) scene.remove(group);
+  group = new THREE.Group(); group.add(obj); scene.add(group);
+  const box = new THREE.Box3().setFromObject(obj);
+  const sph = box.getBoundingSphere(new THREE.Sphere());
+  const c = sph.center, r = Math.max(sph.radius, 1e-3);
+  controls.target.copy(c);
+  camera.position.set(c.x + r * 1.4, c.y + r * 0.8, c.z + r * 1.6);
+  camera.near = r / 1000; camera.far = r * 40; camera.updateProjectionMatrix();
+  let nv = 0, nf = 0, hasTex = false;
+  obj.traverse(o => { if (o.geometry) {
+    nv += o.geometry.attributes.position.count;
+    nf += o.geometry.index ? o.geometry.index.count / 3 : 0;
+    if (o.material && o.material.map) hasTex = true;
+  }});
+  info.textContent = `顶点 ${nv.toLocaleString()} · 面 ${nf ? nf.toLocaleString() : '—(点云)'}${hasTex ? ' · 含纹理' : ''}`;
+  status.style.display = 'none';
+}
+
+async function load(path) {
+  status.style.display = status.textContent = '加载中：' + path + '\n（点云可达数十 MB，请稍候）';
+  try {
+    if (/\.obj$/i.test(path)) {             // OBJ:先读同名 MTL,再带材质加载
+      const base = path.slice(0, path.lastIndexOf('/') + 1);
+      const mtl = new MTLLoader(); mtl.setPath(base);
+      const materials = await mtl.loadAsync(path.replace(/\.obj$/i, '.mtl')
+                            .split('/').pop()).catch(() => null);
+      const ol = new OBJLoader();
+      if (materials) { materials.preload(); ol.setMaterials(materials); }
+      ol.setPath(base);
+      return frame(await ol.loadAsync(path.split('/').pop()));
+    }
+    const geo = await new PLYLoader().loadAsync(path,
+      (e) => { if (e.total) status.textContent =
+        '加载中 ' + (e.loaded / 1048576).toFixed(0) + ' / ' + (e.total / 1048576).toFixed(0) + ' MB'; });
+    if (!geo.attributes.normal) geo.computeVertexNormals();   // 网格材质需要法线
+    const colored = !!geo.attributes.color;
+    let obj;
+    if (geo.index) {                                          // 有面 → 渲染为网格
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: colored, color: colored ? 0xffffff : 0x9aa7b8,
+        roughness: 0.9, metalness: 0, side: THREE.DoubleSide });
+      obj = new THREE.Mesh(geo, mat);
+    } else {                                                  // 无面 → 渲染为点云
+      const bb = geo.boundingBox ? geo.boundingBox : geo.computeBoundingBox().boundingBox;
+      const diag = bb.max.distanceTo(bb.min);
+      obj = new THREE.Points(geo, new THREE.PointsMaterial({
+        vertexColors: colored, color: colored ? 0xffffff : 0x7fb2ff,
+        size: diag * 0.0015, sizeAttenuation: true }));
+    }
+    return frame(obj);
+  } catch (err) {
+    status.textContent = '加载失败：' + err + '\n(文件可能尚未生成,或在子目录中——用 ?file= 手动指定)';
+    status.style.display = 'block';
+  }
+}
+
+document.getElementById('btnLoad').onclick = () => load(pick.value);
+document.getElementById('btnFlip').onclick = () => { if (group) group.rotation.z += Math.PI; };
+const btnSpin = document.getElementById('btnSpin');
+btnSpin.onclick = () => { spin = !spin; btnSpin.classList.toggle('on', spin); };
+
+// 支持 URL 参数直开任意文件: viewer.html?file=workspace/xxx/dense/fused.ply
+const q = new URLSearchParams(location.search).get('file');
+load(q || PRESETS[0][1]);
+
+(function loop() {
+  requestAnimationFrame(loop);
+  if (spin && group) group.rotation.y += 0.0035;
+  controls.update();
+  renderer.render(scene, camera);
+})();
+</script>
+</body>
+</html>

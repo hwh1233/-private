@@ -1,0 +1,49 @@
+# ============================================================
+# 论文项目 .gitignore
+# 原则:只入库"代码 + 文档 + 小配置";一切可由 scripts/ 重新生成的
+#       大文件(中间结果/模型/库)一律不入库,详见 docs/issue-项目结构重构.md
+# ============================================================
+
+# ---- 可再生的巨型中间层(workspace 约 23GB,永不入库) ----
+workspace/
+# 想保留的"结果模型"请手动拷到 outputs/models/,再解除下面对应行的忽略
+
+# ---- 外部二进制依赖(COLMAP CUDA 版,重装方法见 README) ----
+tools/
+
+# ---- Python 虚拟环境(依赖清单见 requirements.txt,待生成) ----
+.venv/
+__pycache__/
+*.pyc
+
+# ---- 大产物(模型/纹理/深度图),按需白名单放行小文件 ----
+*.ply
+*.obj
+*.mtl
+*.osgb
+*.b3dm
+*.stl
+*.png
+*.jpg
+*.jpeg
+# 数据目录下的图片:整库太大时保持忽略;若要连数据集一起入库,删掉这两行
+data/**/*.jpg
+data/**/*.JPG
+data/**/*.png
+
+# ---- 日志与临时文件(根目录旧日志、实验散 log) ----
+logs_reconstruct.txt
+*.log
+logs/exp/*.log
+
+# ---- vendored 前端库(three.js,按 issue 规划迁到 viewer/vendor 后整目录忽略) ----
+outputs/castle_viewer/three.module.js
+outputs/castle_viewer/jsm/
+
+# ---- Office 临时锁文件(Word/WPS 打开时生成,防止误提交) ----
+~$*
+
+# ---- 系统杂项 ----
+Thumbs.db
+desktop.ini
+.DS_Store

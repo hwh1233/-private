@@ -1,0 +1,10 @@
+# 论文项目 Python 依赖(.venv 3.11.9)
+# 安装:python -m venv .venv && .venv/Scripts/pip install -r requirements.txt
+# 注:COLMAP 4.2.1 CUDA 二进制在 tools/colmap/,不由 pip 管理
+numpy
+pillow
+matplotlib
+open3d==0.20.0
+pycolmap==4.2.1
+python-docx
+python-pptx

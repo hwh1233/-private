@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>城堡重建模型查看器 — 实景三维</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d232b; font-family: "Microsoft YaHei", sans-serif; }
+  #app { width: 100%; height: 100%; }
+  #bar {
+    position: fixed; top: 12px; left: 12px; z-index: 10; display: flex; gap: 8px; align-items: center;
+    background: rgba(20, 26, 34, .82); padding: 10px 12px; border-radius: 10px; color: #dde5ee; font-size: 13px;
+  }
+  #bar button {
+    cursor: pointer; border: 1px solid #4a5668; background: #2a3444; color: #e8eef6;
+    padding: 6px 12px; border-radius: 6px; font-size: 13px;
+  }
+  #bar button.on { background: #3b82f6; border-color: #3b82f6; }
+  #tip { position: fixed; bottom: 12px; left: 12px; z-index: 10; color: #8fa0b5; font-size: 12px;
+         background: rgba(20,26,34,.6); padding: 6px 10px; border-radius: 8px; }
+  #status { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); color: #cfd9e4; font-size: 15px; z-index: 9; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="bar">
+  <span>模型：</span>
+  <button id="btnObj" class="on">纹理贴图 (castle.obj)</button>
+  <button id="btnPly">顶点着色 (castle_colored.ply)</button>
+  <button id="btnSpin" class="on">自动旋转</button>
+</div>
+<div id="tip">左键拖动＝旋转 · 滚轮＝缩放 · 右键拖动＝平移</div>
+<div id="status">模型加载中…（约 40 MB，请稍候）</div>
+
+<script type="importmap">
+{ "imports": { "three": "./three.module.js", "three/addons/": "./jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1d232b);
+
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.01, 100);
+camera.position.set(2.6, 1.4, 3.2);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.getElementById('app').appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.2;
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(3, 5, 4);
+scene.add(sun);
+
+// 归一化：居中到原点、缩放到约 2 个单位大小，保证无论 COLMAP 坐标系怎么转都能看清
+function normalize(obj) {
+  obj.updateWorldMatrix(true, true);
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const s = 2.0 / Math.max(size.x, size.y, size.z);
+  obj.position.sub(center).multiplyScalar(s);
+  obj.scale.setScalar(s);
+  return obj;
+}
+
+const groupObj = new THREE.Group();
+const groupPly = new THREE.Group();
+groupPly.visible = false;
+scene.add(groupObj, groupPly);
+
+let loaded = 0;
+const done = () => { if (++loaded >= 2) document.getElementById('status').style.display = 'none'; };
+
+new MTLLoader().load('castle.mtl', (mats) => {
+  mats.preload();
+  new OBJLoader().setMaterials(mats).load('castle.obj', (obj) => {
+    obj.traverse(m => { if (m.isMesh && m.material.map) m.material.map.colorSpace = THREE.SRGBColorSpace; });
+    groupObj.add(normalize(obj));
+    done();
+  }, (p) => { if (p.total) setStatus(`纹理模型 ${(p.loaded / p.total * 100).toFixed(0)}%`); });
+}, undefined, (e) => { setStatus('加载 castle.obj 失败：请确认用 http:// 打开而非双击文件'); });
+
+new PLYLoader().load('castle_colored.ply', (geo) => {
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
+  groupPly.add(normalize(mesh));
+  done();
+}, undefined, () => done());
+
+function setStatus(t) { const el = document.getElementById('status'); el.style.display = 'block'; el.textContent = t; }
+
+const btnObj = document.getElementById('btnObj');
+const btnPly = document.getElementById('btnPly');
+const btnSpin = document.getElementById('btnSpin');
+function show(which) {
+  groupObj.visible = which === 'obj';
+  groupPly.visible = which === 'ply';
+  btnObj.classList.toggle('on', groupObj.visible);
+  btnPly.classList.toggle('on', groupPly.visible);
+}
+btnObj.onclick = () => show('obj');
+btnPly.onclick = () => show('ply');
+btnSpin.onclick = () => { controls.autoRotate = !controls.autoRotate; btnSpin.classList.toggle('on', controls.autoRotate); };
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script>
+</body>
+</html>
