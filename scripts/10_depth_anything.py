@@ -341,21 +341,26 @@ def main():
         pcd.colors = o3d.utility.Vector3dVector(cols.astype(np.float64) / 255.0)
         pcd.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=vox * 4, max_nn=40))
         pcd.orient_normals_consistent_tangent_plane(30)
-        try:
-            mesh, dens = o3d.poisson.reconstruct_surface(pcd, depth=9), None
-        except AttributeError:
-            mesh, dens = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=9)
+        # 泊松必然产出封闭面:必须用经典接口的逐顶点密度裁掉无数据支撑的外壳,
+        # 否则查看/渲染时相机被包在壳内(新接口 reconstruct_surface 不返回密度,弃用)
+        mesh, dens = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=9)
         if isinstance(mesh, tuple):
             mesh, dens = mesh
-        if dens is not None:
-            dens = np.asarray(dens); F = np.asarray(mesh.triangles)
-            V = np.asarray(mesh.vertices); Col = np.asarray(mesh.vertex_colors)
-            face_ok = dens[F].mean(1) > 0.03
-            vids = np.unique(F[face_ok]); vmap = np.full(len(V), -1); vmap[vids] = np.arange(len(vids))
-            mesh.triangles = o3d.utility.Vector3iVector(vmap[F[face_ok]])
-            mesh.vertices = o3d.utility.Vector3dVector(V[vids])
-            if len(Col):
-                mesh.vertex_colors = o3d.utility.Vector3dVector(Col[vids])
+        F = np.asarray(mesh.triangles)
+        V = np.asarray(mesh.vertices); Col = np.asarray(mesh.vertex_colors)
+        # 外壳裁剪判据:面片重心到最近输入点距离 < 3 体素 = 有数据支撑。
+        # 比泊松密度阈值跨场景自洽(密度量纲随场景尺度变化,物理距离不会)
+        cent = V[F].mean(1)
+        cpc = o3d.geometry.PointCloud()
+        cpc.points = o3d.utility.Vector3dVector(cent)
+        dist = np.asarray(cpc.compute_point_cloud_distance(pcd))
+        face_ok = dist < 3 * vox
+        vids = np.unique(F[face_ok]); vmap = np.full(len(V), -1); vmap[vids] = np.arange(len(vids))
+        mesh.triangles = o3d.utility.Vector3iVector(vmap[F[face_ok]])
+        mesh.vertices = o3d.utility.Vector3dVector(V[vids])
+        if len(Col):
+            mesh.vertex_colors = o3d.utility.Vector3dVector(Col[vids])
+        print(f"外壳裁剪: {len(F):,} → {int(face_ok.sum()):,} 面")
         mesh = mesh.simplify_quadric_decimation(max(50000, int(len(np.asarray(mesh.triangles)) * 0.1)))
         om = os.path.join(ws, "dense", "da_mesh.ply")
         o3d.io.write_triangle_mesh(om, mesh)
