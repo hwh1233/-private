@@ -64,14 +64,18 @@ def make_ort_session(model_path):
     return sess, inp.name, inp.shape
 
 
-def preprocess(img_pil, shape):
-    """按 DPTImageProcessor 规格:保长宽缩放到 518 基线、取整到 14 的倍数、标准化。"""
+def preprocess(img_pil, shape, da_size=518):
+    """按 DPTImageProcessor 规格:保长宽缩放到 da_size 基线、取整到 14 的倍数、标准化。
+
+    da_size 可上调(756/1036):本 ONNX 输入宽高为动态轴,分辨率越高视差边缘越锐,
+    代价是 CPU 推理时间近似平方增长;富纹理建筑出正面效果图时值得开大。
+    """
     w, h = img_pil.size
     fixed = all(isinstance(s, int) for s in shape[2:]) and shape[2] > 0
     if fixed:
         nh, nw = int(shape[2]), int(shape[3])
     else:
-        s = 518.0 / max(h, w)
+        s = float(da_size) / max(h, w)
         nh = max(14, int(round(h * s / 14.0)) * 14)
         nw = max(14, int(round(w * s / 14.0)) * 14)
     a = np.asarray(img_pil.resize((nw, nh), Image.BILINEAR), np.float32) / 255.0
@@ -79,9 +83,9 @@ def preprocess(img_pil, shape):
     return np.transpose(a, (2, 0, 1))[None].astype(np.float32), (nh, nw)
 
 
-def infer_disparity(sess, in_name, img_pil, shape, out_hw):
+def infer_disparity(sess, in_name, img_pil, shape, out_hw, da_size=518):
     """推理并放大回原图分辨率:disparity 场(值大=近)。"""
-    x, _ = preprocess(img_pil, shape)
+    x, _ = preprocess(img_pil, shape, da_size)
     d = np.asarray(sess.run(None, {in_name: x})[0]).squeeze().astype(np.float32)
     if d.ndim == 3:
         d = d.mean(axis=-1 if d.shape[-1] == out_hw[1] else 0)
@@ -153,6 +157,8 @@ def main():
     ap.add_argument("--min_consistent", type=int, default=2, help="保留所需的最少一致视图数")
     ap.add_argument("--no_consistency", action="store_true", help="关闭一致性投票(消融对照)")
     ap.add_argument("--local_grid", type=int, default=4, help="局部仿射场分块数(1=退回全局仿射)")
+    ap.add_argument("--da_size", type=int, default=518, help="DA 输入基线分辨率(756/1036 更锐但更慢)")
+    ap.add_argument("--views", default="", help="只用指定视图(逗号分隔的图名),做正面视图定向融合")
     ap.add_argument("--voxel", type=float, default=0.0, help="体素大小(0=自动)")
     ap.add_argument("--mesh", action="store_true")
     args = ap.parse_args()
@@ -187,6 +193,9 @@ def main():
     for k, img_id in enumerate(sorted(rec.reg_image_ids())):
         img = rec.image(img_id)
         name = img.name
+        # --views 过滤:做"正面定向融合"时只喂正对主立面的几张图
+        if args.views and not any(v.strip() in name for v in args.views.split(",")):
+            continue
         path = os.path.join(img_dir, os.path.basename(name))
         if not os.path.isfile(path):
             continue
@@ -202,7 +211,7 @@ def main():
         if cam.model.name not in ("PINHOLE", "SIMPLE_PINHOLE", "RADIAL", "OPENCV"):
             continue
         fx, fy, cx, cy = p[0], p[1], p[2], p[3]
-        disp = infer_disparity(sess, in_name, pil, shape, (H, W))
+        disp = infer_disparity(sess, in_name, pil, shape, (H, W), args.da_size)
 
         # 锚点投影采样(向量化)→ 鲁棒仿射拟合
         if anchor is not None:
